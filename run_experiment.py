@@ -1,5 +1,41 @@
-import json
+import time
+from datetime import datetime
 from agent_v2 import run_agent_v2
+
+
+def to_min(t):
+    dt = datetime.strptime(t, "%H:%M")
+    return dt.hour * 60 + dt.minute
+
+
+def check_time_constraints(initial_cal, final_cal):
+    """
+    自動檢查時間約束：
+    1. 每筆新增行程單次 <= 120 分鐘 (2 小時)
+    2. 整份行事曆所有行程兩兩之間不得重疊
+    """
+    errors = []
+    added = final_cal[len(initial_cal):]
+
+    for ev in added:
+        try:
+            dur = to_min(ev["end"]) - to_min(ev["start"])
+            if dur <= 0:
+                errors.append(f"時間無效: {ev}")
+            elif dur > 120:
+                errors.append(f"超過2小時({dur}分): {ev['title']} {ev['start']}-{ev['end']}")
+        except Exception:
+            errors.append(f"格式錯誤: {ev}")
+
+    for i in range(len(final_cal)):
+        for j in range(i + 1, len(final_cal)):
+            a, b = final_cal[i], final_cal[j]
+            if a["date"] == b["date"]:
+                if to_min(a["start"]) < to_min(b["end"]) and to_min(b["start"]) < to_min(a["end"]):
+                    errors.append(f"衝突: {a['title']}({a['start']}-{a['end']}) vs {b['title']}({b['start']}-{b['end']})")
+
+    return len(errors) == 0, errors
+
 
 TEST_CASES = [
     {
@@ -81,47 +117,60 @@ TEST_CASES = [
     },
 ]
 
+
 def main():
     results = []
     for tc in TEST_CASES:
         print(f"\n>>> 執行測試案例 {tc['id']}: {tc['category']} <<<")
+        t0 = time.time()
         res = run_agent_v2(tc["prompt"], initial_calendar=tc["calendar"])
-        added_count = len(res.get("final_calendar", [])) - len(tc["calendar"])
-        all_2026 = all(e["date"].startswith("2026-") for e in res.get("final_calendar", []))
-        passed = res["success"] and (added_count >= tc["expected_min_added"]) and all_2026
+        latency = round(time.time() - t0, 2)
+
+        final_cal = res.get("final_calendar", [])
+        added_count = len(final_cal) - len(tc["calendar"])
+        all_2026 = all(e["date"].startswith("2026-") for e in final_cal)
+        ok_time, time_errs = check_time_constraints(tc["calendar"], final_cal)
+        passed = (added_count >= tc["expected_min_added"]) and all_2026 and ok_time
 
         results.append({
             "id": tc["id"],
             "category": tc["category"],
             "passed": passed,
             "added_count": added_count,
-            "latency": res["latency_sec"],
-            "llm_calls": res["llm_calls"],
-            "tool_total": res["tool_calls_total"],
-            "tool_success": res["tool_calls_success"],
+            "ok_time": ok_time,
+            "time_errs": time_errs,
+            "latency": latency,
+            "llm_calls": res.get("llm_calls", 0),
+            "tool_total": res.get("tool_total", 0),
+            "tool_success": res.get("tool_ok", 0),
         })
 
-    print("\n" + "=" * 75)
-    print("📊 SmartScholar 作業 3 實驗統計總表 (After 強化版)")
-    print("=" * 75)
+    print("\n" + "=" * 88)
+    print("SmartScholar 實驗統計總表 (本地 Ollama + 時間約束檢查)")
+    print("=" * 88)
     for r in results:
         status = "PASS" if r["passed"] else "FAIL"
-        print(f"{r['id']} | {r['category']:<16} | {status} | 新增:{r['added_count']}筆 | 耗時:{r['latency']}s | LLM:{r['llm_calls']}次 | Tool:{r['tool_success']}/{r['tool_total']}")
+        time_flag = "OK" if r["ok_time"] else "FAIL"
+        print(f"{r['id']} | {r['category']:<16} | {status} | 新增:{r['added_count']}筆 | 時間檢查:{time_flag} | 耗時:{r['latency']}s | LLM:{r['llm_calls']}次 | Tool:{r['tool_success']}/{r['tool_total']}")
+        if r["time_errs"]:
+            print("   -> 時間約束錯誤:", r["time_errs"])
 
     total = len(results)
-    pass_rate = sum(1 for r in results if r["passed"]) / total * 100
+    pass_cnt = sum(1 for r in results if r["passed"])
+    pass_rate = pass_cnt / total * 100
     avg_latency = sum(r["latency"] for r in results) / total
     avg_llm = sum(r["llm_calls"] for r in results) / total
     total_tools = sum(r["tool_total"] for r in results)
     succ_tools = sum(r["tool_success"] for r in results)
     tool_rate = (succ_tools / total_tools * 100) if total_tools else 0
 
-    print("-" * 75)
-    print(f"✅ 任務成功率 (Success Rate): {pass_rate:.1f}% ({sum(1 for r in results if r['passed'])}/{total})")
-    print(f"⏱️ 平均延遲 (Avg Latency):   {avg_latency:.2f} 秒")
-    print(f"🤖 平均 LLM Calls:           {avg_llm:.2f} 次")
-    print(f"🛠️ Tool 成功率:              {tool_rate:.1f}% ({succ_tools}/{total_tools})")
-    print("=" * 75)
+    print("-" * 88)
+    print(f"任務成功率 (Success Rate): {pass_rate:.1f}% ({pass_cnt}/{total})")
+    print(f"平均延遲 (Avg Latency):    {avg_latency:.2f} 秒")
+    print(f"平均 LLM Calls:            {avg_llm:.2f} 次")
+    print(f"Tool 成功率:               {tool_rate:.1f}% ({succ_tools}/{total_tools})")
+    print("=" * 88)
+
 
 if __name__ == "__main__":
     main()
